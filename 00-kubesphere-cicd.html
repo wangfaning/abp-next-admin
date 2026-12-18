@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KubeSphere 离线部署与 CI/CD 可行性方案</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1c1917;
+      --muted: #57534e;
+      --line: #e7e5e4;
+      --paper: #fafaf9;
+      --card: #ffffff;
+      --accent: #9a3412;
+      --accent-soft: #fff7ed;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--paper);
+      color: var(--ink);
+      font: 16px/1.7 "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    header {
+      background: #1c1917;
+      color: #fafaf9;
+      padding: 48px 24px 36px;
+    }
+    header .wrap, main { max-width: 920px; margin: 0 auto; }
+    header p { margin: 8px 0 0; color: #d6d3d1; }
+    main { padding: 8px 24px 72px; }
+    h1 { font-size: 32px; line-height: 1.25; margin: 0; font-weight: 650; }
+    h2 {
+      font-size: 22px;
+      margin: 40px 0 12px;
+      padding-top: 8px;
+      border-top: 1px solid var(--line);
+    }
+    h3 { font-size: 18px; margin: 28px 0 8px; }
+    p { margin: 10px 0; }
+    a { color: var(--accent); }
+    ul, ol { padding-left: 1.3em; }
+    li { margin: 6px 0; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--card);
+      font-size: 14px;
+      margin: 16px 0;
+    }
+    th, td {
+      border: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+      padding: 8px 10px;
+    }
+    th { background: #f5f5f4; font-weight: 650; }
+    code, pre {
+      font-family: "Sarasa Mono SC", "JetBrains Mono", "Source Han Mono SC", ui-monospace, monospace;
+      font-size: 0.92em;
+    }
+    code {
+      background: #f5f5f4;
+      padding: 0.1em 0.35em;
+      border-radius: 4px;
+    }
+    pre {
+      background: #1c1917;
+      color: #fafaf9;
+      padding: 16px 18px;
+      overflow: auto;
+      border-radius: 8px;
+      line-height: 1.55;
+    }
+    .lead {
+      background: var(--accent-soft);
+      border-left: 4px solid var(--accent);
+      padding: 12px 16px;
+      margin: 20px 0;
+    }
+    nav {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      margin-top: 20px;
+      font-size: 14px;
+    }
+    nav a { color: #fdba74; text-decoration: none; }
+    nav a:hover { text-decoration: underline; }
+    @media print {
+      header { background: white; color: black; }
+      nav { display: none; }
+      a { color: inherit; text-decoration: none; }
+      pre { white-space: pre-wrap; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <h1>KubeSphere 离线部署与 CI/CD 可行性方案</h1>
+      <p>2026-12-18（Asia/Shanghai） · 调查对象 <code>/workspace</code>（abp-next-admin） · 不修改业务代码</p>
+      <nav>
+        <a href="#conclusion">结论</a>
+        <a href="#goal">目标边界</a>
+        <a href="#repo">仓库现状</a>
+        <a href="#public">公开方案</a>
+        <a href="#plan">推荐方案</a>
+        <a href="#steps">落地步骤</a>
+        <a href="#remain">仍接受的事项</a>
+        <a href="#refs">参考</a>
+      </nav>
+    </div>
+  </header>
+  <main>
+    <section id="conclusion">
+      <h2>1. 结论</h2>
+      <div class="lead">
+        <p>可以落地。按 KubeSphere 官方现行离线安装来做，不用博客园文章里的 KubeKey 3.1.9 步骤当生产流程。</p>
+        <p>持续集成放在集群外的构建机上。持续交付第一期用 Kubernetes 清单发布，每个业务进程保持 1 个副本。这样能接到已经收口的目标：一台机器宕机后，管理后台在几分钟内恢复登录和使用。</p>
+      </div>
+      <p>KubeSphere 4 的 DevOps 扩展（Jenkins，以及之后的 Argo CD）可以后装。它的默认构建代理是 Maven 镜像，编不过本仓库的 .NET 和 pnpm 前端。两台 worker 还要跑数据库和业务进程，不把编译放进集群。</p>
+    </section>
+
+    <section id="goal">
+      <h2>2. 目标边界</h2>
+      <p>做到这三件事：</p>
+      <ul>
+        <li>坏一台 master，Kubernetes API 仍可用。</li>
+        <li>坏一台 worker，同一个 Pod 在另一台 worker 上重新起来，库和上传的文件还在。</li>
+        <li>中断只发生在故障和发布的那几分钟。</li>
+      </ul>
+      <p>不包含：机柜或交换机整段断电、两个节点同时坏、宕机瞬间用户毫无感觉、短信和 Webhook 恰好只发一次。</p>
+      <p>业务进程保持 1 个副本。雪花 ID 冲突、Quartz 重复触发、CAP 重复消费、SignalR 粘性，都只在副本数大于 1 时出现。</p>
+    </section>
+
+    <section id="repo">
+      <h2>3. 仓库现状</h2>
+      <p>本仓库能在单机 Docker Compose 上做演示，不能把现有文件直接导入 KubeSphere。</p>
+      <table>
+        <thead>
+          <tr><th>已有</th><th>路径</th><th>和集群的关系</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>演示 Compose</td>
+            <td><code>/workspace/docker-compose.yml</code> 及 override、middleware 三份</td>
+            <td>业务服务只有构建上下文，没有镜像名。连接串指向 <code>host.docker.internal</code>，环境是 Development</td>
+          </tr>
+          <tr>
+            <td>演示说明</td>
+            <td><code>/workspace/deploy/README.md</code>、<code>deploy/deploy.ps1</code></td>
+            <td>说明不建议生产。脚本在 Windows 上先起中间件，再 publish，最后 Compose</td>
+          </tr>
+          <tr>
+            <td>运行时 Dockerfile</td>
+            <td>各 HttpApi.Host，以及 Internal.Gateway 的 Dockerfile</td>
+            <td>复制已经 publish 的目录。网关是 aspnet 8.0，其余多为 9.0。进程以 root 运行</td>
+          </tr>
+          <tr>
+            <td>单体镜像</td>
+            <td><code>LY.AIO.Applications.Single</code> 与 <code>LY.MicroService.Applications.Single</code> 的 Dockerfile</td>
+            <td>只有这两份写了 <code>TZ=Asia/Shanghai</code></td>
+          </tr>
+          <tr>
+            <td>前端</td>
+            <td><code>apps/vue/Dockerfile</code>、<code>docker/nginx/nginx.conf</code>、<code>.env.production</code></td>
+            <td>生产认证地址写进 <code>_app.config.js</code>。Compose 环境变量不会改这个文件。上传限制 50MB，代理读超时 1 分钟</td>
+          </tr>
+          <tr>
+            <td>网关路由</td>
+            <td><code>Internal.Gateway/yarp.json</code></td>
+            <td>下游是宿主机端口，例如 <code>auth-server:44385</code>。容器内进程听 80</td>
+          </tr>
+          <tr>
+            <td>唯一的 Kubernetes YAML</td>
+            <td><code>aspnet-core/templates/micro/content/deploy/deployment.yaml</code></td>
+            <td>模板占位，不是本仓库的服务。使用 hostPath</td>
+          </tr>
+          <tr>
+            <td>数据库迁移</td>
+            <td><code>/workspace/aspnet-core/migrations/</code></td>
+            <td>由 deploy.ps1 在 Compose 之前执行。没有 Kubernetes Job</td>
+          </tr>
+          <tr>
+            <td>对象存储与定时任务</td>
+            <td><code>OssManagement:UseMinio</code>；Quartz 的 <code>UsePersistentStore</code></td>
+            <td>第一期用复制卷，不启用 MinIO。Quartz 持久化默认关闭，副本数为 1 时打开即可</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>全库没有 KubeSphere、KubeKey、Helm Chart 或 Kustomize。<code>/workspace/tye.yaml</code> 是本地进程编排。</p>
+      <p>认证客户端入库后的根地址在 IdentityServer 的开发配置里是 <code>http://127.0.0.1:3100/</code>。只改文件不会更新已经写入数据库的客户端。</p>
+    </section>
+
+    <section id="public">
+      <h2>4. 公开方案对照</h2>
+      <h3>4.1 官方离线安装</h3>
+      <p><a href="https://docs.kubesphere.com.cn/v4.3.0/03-installation-and-upgrade/02-install-kubesphere/02-offline-install-kubernetes-and-kubesphere/">离线安装 Kubernetes 和 KubeSphere</a>（页面标注更新于 2026-10-29）使用 KubeKey v4：</p>
+      <ol>
+        <li>在能上网的机器上，用 <a href="https://get-images.kubesphere.io/">get-images.kubesphere.io</a> 生成 <code>config.yaml</code>。</li>
+        <li>执行 <code>package.sh</code> 打出离线包。</li>
+        <li>把离线包拷进内网，推到私有镜像仓库。</li>
+        <li>安装 Kubernetes 和 KubeSphere。</li>
+      </ol>
+      <p>文档中的 Kubernetes 版本列到 v1.32.11、v1.33.7、v1.34.3。社区版需要自己在联网机器上打包。国内拉取设置 <code>KKZONE=cn</code>。</p>
+      <ul>
+        <li>至少 5 台集群机器：3 台控制面、2 台 worker。多控制面必须事先做高可用。</li>
+        <li>Harbor 不能和 Kubernetes 节点放在同一台机器上。安装过程会重启容器运行时。</li>
+        <li>默认存储是节点本地盘。生产环境使用外接或可复制的存储。</li>
+        <li>正文列出的系统是 Ubuntu 18.04/20.04/22.04/24.04、Debian 10/11、CentOS 8、AlmaLinux 9.0、麒麟 v10。openEuler 出现在镜像站的软件包选项里，不在这段正文列表里。</li>
+        <li>生产建议每台节点至少 8 核、16GB 内存、200GB 磁盘。文档里的 2 核 4GB 只够把集群装起来。</li>
+        <li>节点时间必须同步。<code>/etc/resolv.conf</code> 里的 DNS 必须可用。</li>
+      </ul>
+      <p>v4.1 离线文档里，安装 ks-core 时可以用 <code>--set ha.enabled=true,redisHA.enabled=true</code>。以实际下载的 Chart 参数为准。</p>
+
+      <h3>4.2 博客方案不作为生产步骤</h3>
+      <p><a href="https://www.cnblogs.com/kubesphere/p/18904506">基于 KubeKey 3.1.9 的文章</a>演示的是 KubeKey 3.1.9、Kubernetes v1.33.0、Harbor v2.10.1、KubeSphere v4.1.3。示例配置里控制面和 etcd 都只有一台。同一篇文章的清单版本和集群 YAML 版本也不一致。</p>
+      <p>kube-vip 靠二层免费 ARP。跨网段、云上 VPC 或禁止免费 ARP 时，虚拟 IP 不会漂。已有外部负载均衡器时，用负载均衡器地址。</p>
+
+      <h3>4.3 CI/CD</h3>
+      <p><a href="https://docs.kubesphere.co/v4.2.0/11-use-extensions/02-devops/01-overview/">DevOps 扩展说明</a>：KubeSphere 4 的流水线是扩展组件。Jenkins 控制器以 Pod 运行，配置放在持久卷上；Agent 按任务动态创建。控制器挂掉后可以拉起新 Pod 并挂回原卷，正在跑的编译会中断。</p>
+      <p><a href="https://docs.kubesphere.com.cn/v4.2.0/11-use-extensions/02-devops/10-how-to-integrate/02-harbor/">把 Harbor 接进流水线</a>的示例 Agent 标签是 <code>maven</code>。离线环境必须在 get-images 勾选 DevOps，否则 Jenkins、inbound-agent 以及 MinIO 等镜像不会进离线包。</p>
+      <p><a href="https://kubesphere.io/zh/blogs/jenkins+argo-for-single-cluster-cd/">Jenkins 与 Argo 的单集群实践</a>写的是 KubeSphere 3.4。v4 以扩展组件文档为准。</p>
+    </section>
+
+    <section id="plan">
+      <h2>5. 推荐方案</h2>
+      <pre>联网打包机
+  get-images 生成 config.yaml
+  KubeKey v4 打离线包
+        |
+        v
+内网 Harbor（独立机器，不加入集群）
+        |
+        +---- 3 台 master（控制面高可用）
+        |
+        +---- 2 台 worker（复制卷、业务副本数 1）
+        |
+        +---- 构建机（.NET SDK、Node、pnpm、Docker）
+                 编译、推镜像、执行迁移 Job、更新工作负载</pre>
+      <p>第一期不安装 DevOps 扩展。构建机上的脚本等价于现在的 <code>deploy/deploy.ps1</code>，改为 Linux，产物改为镜像和清单。</p>
+      <p>第二期再勾选 DevOps 重打离线包。自建包含 .NET SDK 和 pnpm 的 Agent 镜像。Jenkinsfile 只调用同一套构建和推送。清单进内网 Git、手工发布演练通过之后，再开 Argo CD。</p>
+      <p>应用配置收成一套：环境 Production，时区上海，监听端口和探针一致；只部署 IdentityServer；对外一个 HTTPS 域名；签发地址、SelfUrl 和 <code>_app.config.js</code> 都写成这个域名，并改一次数据库里的客户端根地址；YARP 下游改为 Service 名和容器端口；库名只留一种写法；迁移做成发布前的 Job；Quartz 打开持久化且副本数仍为 1；不启用 AgileConfig，Elasticsearch 不放在登录路径上；镜像拉取策略 IfNotPresent，两台 worker 事先拉好镜像。</p>
+    </section>
+
+    <section id="steps">
+      <h2>6. 落地步骤</h2>
+      <h3>步骤 1：定机器和版本</h3>
+      <table>
+        <thead><tr><th>角色</th><th>数量</th><th>说明</th></tr></thead>
+        <tbody>
+          <tr><td>打包机</td><td>1</td><td>能上网，磁盘不少于 150GB</td></tr>
+          <tr><td>Harbor</td><td>1</td><td>建议 8 核 16GB，不加入集群</td></tr>
+          <tr><td>master</td><td>3</td><td>控制面和 etcd</td></tr>
+          <tr><td>worker</td><td>2</td><td>建议每台 8 核、16GB，容器运行时目录另挂磁盘</td></tr>
+          <tr><td>构建机</td><td>1</td><td>可与打包机同一台，只要内网能访问 Harbor 和 API</td></tr>
+        </tbody>
+      </table>
+      <p>在 get-images 选定文档列出的一个 Kubernetes 小版本。打包配置和集群配置使用同一个版本。第一期只勾选 KubeSphere 本体、网关和存储组件。系统优先 Ubuntu 22.04 或 AlmaLinux 9。</p>
+
+      <h3>步骤 2：安装离线平台</h3>
+      <ol>
+        <li>打包机设置 <code>KKZONE=cn</code>，安装 KubeKey v4。</li>
+        <li>用网站生成的 <code>config.yaml</code> 执行 <code>package.sh</code>。</li>
+        <li>离线包拷进内网。Harbor 单独安装，业务项目设为私有。</li>
+        <li>按官方高可用说明配置 3 台控制面的入口。已有负载均衡器就用它的地址。</li>
+        <li>创建集群，安装 ks-core，镜像仓库地址指向这台 Harbor。</li>
+        <li>创建复制存储类，确认动态卷能在两台 worker 之间挂载。</li>
+      </ol>
+
+      <h3>步骤 3：准备基础镜像</h3>
+      <p>在能上网的构建机上安装 .NET SDK、Node、pnpm 和 Docker。拉取并推到 Harbor 的固定标签：网关用的 aspnet 8.0、其余服务用的 aspnet 9.0、nginx、mysql 8.0、带密码的 Redis、RabbitMQ。不要推送无标签的 mysql。</p>
+
+      <h3>步骤 4：第一次用清单发布</h3>
+      <p>发布顺序是复制卷上的 MySQL、Redis、RabbitMQ，然后迁移 Job，再是认证服务、各 API、网关和前端，最后是 Ingress。停掉一台 worker，确认 Pod 在另一台上变为 Ready，并且能用对外域名登录。</p>
+
+      <h3>步骤 5：收成构建机上的一条流水线</h3>
+      <p>内网 Git 保存清单和脚本。有新版本时构建机执行 publish、构建 Vue 并按目标域名写 <code>_app.config.js</code>、构建镜像并推送、执行迁移 Job、更新工作负载镜像。这一步不依赖集群里的 Jenkins。</p>
+
+      <h3>步骤 6：需要控制台流水线时再装 DevOps</h3>
+      <p>重新勾选 DevOps 打离线包，安装扩展，Jenkins 数据卷使用复制存储。自建 Agent 镜像。Jenkinsfile 只调用步骤 5，不用文档示例里的 maven 容器编译本仓库。清单已在 Git 中并且手工发布演练通过之后，再启用 Argo CD。</p>
+
+      <h3>步骤 7：留下可恢复的证据</h3>
+      <p>etcd 定期快照、Harbor 备份、MySQL 备份、对外域名的存活探测，以及一次单台 worker 断电记录。写下从断电到能够登录的时间。</p>
+    </section>
+
+    <section id="remain">
+      <h2>7. 收口后仍接受的事项</h2>
+      <ul>
+        <li>发布和故障切换各有一次中断，一般是一两分钟到几分钟。</li>
+        <li>进程被杀死时，RabbitMQ 可能把未确认的消息再投递一次。短信、支付和对外 Webhook 的「恰好一次」不在本次目标内。</li>
+        <li>两台 worker 或两台 master 同时损坏、整个网段断电，不在本次目标内。</li>
+        <li>容器以 root 运行、镜像层中曾经打进过口令、OAuth 客户端密钥出现在前端静态文件里，属于安全加固，不阻挡这次上线。</li>
+      </ul>
+      <p>若目标改成「一台机器宕机时请求不中断」，副本数必须大于 1。那时雪花 ID（各服务把 WorkerId 写死，且 IdentityServer 与 AuthServer 都使用 1）、Quartz、CAP 和 SignalR 会重新成为必须改代码才能消除的问题。那不是本方案。</p>
+    </section>
+
+    <section id="refs">
+      <h2>8. 参考</h2>
+      <ul>
+        <li><a href="https://docs.kubesphere.com.cn/v4.3.0/03-installation-and-upgrade/02-install-kubesphere/02-offline-install-kubernetes-and-kubesphere/">KubeSphere v4.3 离线安装</a></li>
+        <li><a href="https://get-images.kubesphere.io/">get-images.kubesphere.io</a></li>
+        <li><a href="https://www.kubesphere.io/zh/docs/v4.1/03-installation-and-upgrade/02-install-kubesphere/04-offline-installation/">KubeSphere v4.1 离线安装（含 ha.enabled 说明）</a></li>
+        <li><a href="https://docs.kubesphere.co/v4.2.0/11-use-extensions/02-devops/01-overview/">DevOps 扩展概述</a></li>
+        <li><a href="https://docs.kubesphere.com.cn/v4.2.0/11-use-extensions/02-devops/10-how-to-integrate/02-harbor/">将 Harbor 集成到流水线</a></li>
+        <li><a href="https://www.cnblogs.com/kubesphere/p/18904506">KubeKey 3.1.9 博客（只作对照）</a></li>
+      </ul>
+    </section>
+  </main>
+</body>
+</html>
