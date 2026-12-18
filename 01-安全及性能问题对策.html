@@ -1,0 +1,392 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>安全及性能问题对策</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #1c1917;
+      --muted: #57534e;
+      --line: #e7e5e4;
+      --paper: #fafaf9;
+      --card: #ffffff;
+      --high: #9f1239;
+      --high-bg: #fff1f2;
+      --mid: #9a3412;
+      --mid-bg: #fff7ed;
+      --low: #3f6212;
+      --low-bg: #f7fee7;
+      --accent: #1e3a5f;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Source Han Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+      color: var(--ink);
+      background: var(--paper);
+      line-height: 1.65;
+    }
+    header.hero {
+      background: var(--accent);
+      color: #f8fafc;
+      padding: 2.5rem 1.5rem 2rem;
+    }
+    header.hero h1 { margin: 0 0 .4rem; font-size: 1.85rem; font-weight: 650; letter-spacing: .01em; }
+    header.hero p { margin: .2rem 0; color: #dbe4ee; }
+    main { max-width: 980px; margin: 0 auto; padding: 1.5rem 1.25rem 4rem; }
+    nav.toc {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 1rem 1.25rem;
+      margin-bottom: 1.5rem;
+    }
+    nav.toc strong { display: block; margin-bottom: .4rem; }
+    nav.toc a { color: var(--accent); text-decoration: none; margin-right: .9rem; }
+    nav.toc a:hover { text-decoration: underline; }
+    section {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 1.25rem 1.35rem 1.4rem;
+      margin-bottom: 1rem;
+    }
+    h2 { margin: 0 0 .8rem; font-size: 1.25rem; color: var(--accent); }
+    h3 { margin: 1.2rem 0 .45rem; font-size: 1.05rem; }
+    p { margin: .45rem 0; }
+    ul, ol { margin: .4rem 0 .6rem; padding-left: 1.25rem; }
+    li { margin: .25rem 0; }
+    table { width: 100%; border-collapse: collapse; font-size: .92rem; margin: .6rem 0 1rem; }
+    th, td { border: 1px solid var(--line); padding: .45rem .55rem; vertical-align: top; text-align: left; }
+    th { background: #f5f5f4; font-weight: 650; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .88em; background: #f5f5f4; padding: .05em .3em; border-radius: 4px; }
+    a { color: var(--accent); }
+    .tag { display: inline-block; font-size: .78rem; font-weight: 650; border-radius: 999px; padding: .05rem .45rem; }
+    .tag.high { color: var(--high); background: var(--high-bg); }
+    .tag.mid { color: var(--mid); background: var(--mid-bg); }
+    .tag.low { color: var(--low); background: var(--low-bg); }
+    .callout { border-left: 4px solid var(--accent); background: #f8fafc; padding: .7rem .9rem; margin: .8rem 0; }
+    footer { color: var(--muted); font-size: .85rem; margin-top: 1rem; }
+    @media print {
+      body { background: white; }
+      header.hero { background: white; color: black; padding: 0 0 1rem; }
+      header.hero p { color: #333; }
+      section, nav.toc { break-inside: avoid; border: none; padding: 0; }
+      a { color: black; text-decoration: none; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <h1>安全及性能问题对策</h1>
+    <p>abp-next-admin · 2026-12-18</p>
+    <p>只读审查结论，加上公开的微服务安全与性能做法。本文只给对策和落地顺序。</p>
+  </header>
+  <main>
+    <nav class="toc">
+      <strong>目录</strong>
+      <a href="#conclusion">结论</a>
+      <a href="#findings">问题清单</a>
+      <a href="#sources">公开做法</a>
+      <a href="#fixes">对策</a>
+      <a href="#steps">落地顺序</a>
+      <a href="#done">完成标准</a>
+      <a href="#refs">参考</a>
+    </nav>
+
+    <section id="conclusion">
+      <h2>结论</h2>
+      <p>可行。先收紧身份、密钥和出站请求，再改查询和镜像。服务网格不是这一步的前置条件。</p>
+      <div class="callout">
+        <p>有两处不能只改配置值。</p>
+        <ul>
+          <li><code>StringEncryption</code> 的口令、初始向量和盐一旦更换，已有密文必须先用旧材料解密、再用新材料写回。空库可以直接换。</li>
+          <li>OpenIddict 客户端的授权方式写在种子里。种子只在客户端不存在时写入，已经落库的应用要单独更新。</li>
+        </ul>
+        <p>换签名证书后，旧访问令牌会失效，需要安排重新登录。</p>
+      </div>
+    </section>
+
+    <section id="findings">
+      <h2>问题清单</h2>
+      <h3>安全</h3>
+      <table>
+        <thead>
+          <tr><th>严重度</th><th>问题</th><th>位置</th><th>影响</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><span class="tag high">高</span></td>
+            <td>非 Development 使用入库的签名证书和写死口令</td>
+            <td><code>AuthServerModule.Configure.cs</code>、<code>openiddict.pfx</code>、<code>Applications.Single/appsettings.json</code></td>
+            <td>持有仓库的人可以签发服务会接受的令牌</td>
+          </tr>
+          <tr>
+            <td><span class="tag high">高</span></td>
+            <td>各宿主 <code>appsettings.json</code> 共用同一套字符串加密材料</td>
+            <td>约 30 个宿主和迁移器的 <code>appsettings.json</code></td>
+            <td>用这套材料加密进库的配置可以被解开</td>
+          </tr>
+          <tr>
+            <td><span class="tag high">高</span></td>
+            <td>文档化部署使用默认口令，Compose 强制 Development</td>
+            <td><code>docker-compose.yml</code>、<code>docker-compose.middleware.yml</code></td>
+            <td>数据库、队列、检索端口若暴露，等于管理面开放；同时带上开发者异常页</td>
+          </tr>
+          <tr>
+            <td><span class="tag high">高</span></td>
+            <td>静态文件下载不登录，路径拼接不拒绝上级目录</td>
+            <td><code>StaticFilesController</code>、<code>StaticFilesAppService</code>、<code>FileSystemOssContainer.CalculateFilePath</code></td>
+            <td>知道路径即可读取对象，路由中的租户编号会切换租户</td>
+          </tr>
+          <tr>
+            <td><span class="tag high">高</span></td>
+            <td>聊天发送者取自请求体，群消息不校验成员</td>
+            <td><code>ChatAppService.SendMessageAsync</code>、<code>MessageStore.StoreGroupMessageAsync</code>、<code>MessagesHub</code></td>
+            <td>已登录用户可以冒用发送者，并向未加入的群发消息</td>
+          </tr>
+          <tr>
+            <td><span class="tag high">高</span></td>
+            <td>浏览器客户端同时开启密码模式、隐式模式和客户端模式</td>
+            <td><code>AuthServerDataSeedContributor</code></td>
+            <td>与当前 OAuth 实践相反，令牌更容易暴露；已入库客户端不会随代码自动改正</td>
+          </tr>
+          <tr>
+            <td><span class="tag mid">中高</span></td>
+            <td>认证 Cookie 365 天；受众校验被注释；签发者支持通配；生产关闭 HTTPS 要求</td>
+            <td><code>AuthServerModule.Configure.cs</code> 及各宿主 JWT 配置</td>
+            <td>令牌校验偏松，登录态过长</td>
+          </tr>
+          <tr>
+            <td><span class="tag mid">中高</span></td>
+            <td>群目录匿名；公共上传在功能开启时匿名；安装包下载匿名；设置查询匿名</td>
+            <td><code>GroupAppService</code>、<code>PublicFileAppService</code>、<code>PackageController</code>、<code>SettingAppService</code></td>
+            <td>未登录可列群、上传或下载，并读到密码策略等设置。SMTP 口令仍有权限判断</td>
+          </tr>
+          <tr>
+            <td><span class="tag mid">中高</span></td>
+            <td>工作流宿主允许任意来源，并把流程 HTTP 端点挂到站点上</td>
+            <td><code>WorkflowManagementNextHttpApiHostModule</code>、<code>UseWorkflows()</code></td>
+            <td>浏览器可以跨站调用；流程端点没有统一的登录要求</td>
+          </tr>
+          <tr>
+            <td><span class="tag mid">中高</span></td>
+            <td>任务镜像把 OpenSSL 安全级别降到 0</td>
+            <td>TaskManagement Dockerfile</td>
+            <td>该进程的出站 TLS 接受弱算法</td>
+          </tr>
+          <tr>
+            <td><span class="tag mid">中</span></td>
+            <td>扫码确认不核对确认者；换票租户来自本次请求</td>
+            <td><code>QrCodeLoginController</code>、<code>QrCodeTokenExtensionGrant</code></td>
+            <td>确认和换票与扫码记录脱节</td>
+          </tr>
+          <tr>
+            <td><span class="tag mid">中</span></td>
+            <td>动态查询和聊天排序没有字段白名单</td>
+            <td><code>ObjectQueryableExtensions</code>、<code>EfCoreMessageRepository</code></td>
+            <td>已授权调用可以按未展示字段过滤，或把排序字符串送进动态 LINQ</td>
+          </tr>
+          <tr>
+            <td><span class="tag mid">中</span></td>
+            <td>Webhook 与 HTTP 作业按调用方给出的地址出站</td>
+            <td><code>DefaultWebhookSender</code>、<code>HttpRequestJob</code></td>
+            <td>有相应权限的人可以让服务访问内网地址</td>
+          </tr>
+          <tr>
+            <td><span class="tag mid">中</span></td>
+            <td>后台任务类型不限于已登记作业</td>
+            <td><code>BackgroundJobInfoAppService.CreateAsync</code>、<code>QuartzJobCreator</code></td>
+            <td>有创建权限的人可以调度进程里实现了作业接口的类型</td>
+          </tr>
+          <tr>
+            <td><span class="tag mid">中</span></td>
+            <td>短信验证码失败不计数</td>
+            <td><code>AccountAppService</code>、<code>DefaultTotpService</code></td>
+            <td>6 位数字码在有效窗口内没有锁定</td>
+          </tr>
+          <tr>
+            <td><span class="tag mid">中</span></td>
+            <td>实体变更默认全记</td>
+            <td>各宿主 <code>EntityHistorySelectors.AddAllEntities()</code></td>
+            <td>口令、令牌类字段的变更会进审计表</td>
+          </tr>
+          <tr>
+            <td><span class="tag mid">中</span></td>
+            <td>注册成功后按查询参数跳转</td>
+            <td><code>Register.cshtml.cs</code></td>
+            <td>注册完成后浏览器会打开调用方给出的地址。登录页已使用安全跳转</td>
+          </tr>
+          <tr>
+            <td><span class="tag mid">中</span></td>
+            <td>Vue 令牌放在 localStorage，并拼进预览和 iframe 的 URL</td>
+            <td><code>projectSetting.ts</code>、<code>OssPreviewModal.vue</code>、<code>useFrameKeepAlive.ts</code></td>
+            <td>令牌进入浏览器存储、历史记录和访问日志</td>
+          </tr>
+          <tr>
+            <td><span class="tag low">低</span></td>
+            <td>开放接口只有配置了签名生存期才检查时间窗，且 nonce 先于验签写入</td>
+            <td><code>OpenApiAuthorizationService</code></td>
+            <td>未配置生存期时，同一条已签名请求在 nonce 过期后还能再提交</td>
+          </tr>
+          <tr>
+            <td><span class="tag low">依赖</span></td>
+            <td>运行时和中间件版本偏旧</td>
+            <td><code>Directory.Packages.props</code>、<code>docker-compose.middleware.yml</code></td>
+            <td>ABP 9.2.0、ASP.NET / EF Core 9.0.4。 .NET 9 已于 2026 年 5 月结束支持。另有 Elsa 2.15.1、Elasticsearch 7.16.3，以及未钉补丁版本的 MySQL、Nginx、Redis 6</td>
+          </tr>
+        </tbody>
+      </table>
+      <p>上传校验目前只看扩展名和大小，临时文件名会直接拼进路径。开发库连接串使用 <code>SslMode=None</code>。</p>
+
+      <h3>性能</h3>
+      <table>
+        <thead>
+          <tr><th>问题</th><th>位置</th><th>影响</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Elasticsearch 固定 15GB 堆</td><td><code>docker-compose.middleware.yml</code></td><td>单节点启动即占住大内存</td></tr>
+          <tr><td>通知按用户逐条查重</td><td><code>NotificationStore.InsertUserNotificationsAsync</code></td><td>订阅人多时每次通知一轮查询</td></tr>
+          <tr><td>设置逐项读取</td><td><code>SettingAppService.GetAllForProviderAsync</code></td><td>打开设置页产生大量往返</td></tr>
+          <tr><td>会话列表对每条会话做相关子查询</td><td><code>EfCoreMessageRepository.GetLastMessagesAsync</code></td><td>打开消息列表反复扫描消息表</td></tr>
+          <tr><td>分片合并把整片读进内存</td><td><code>FileUploader</code></td><td>大文件上传时内存随分片上涨</td></tr>
+          <tr><td>带数据权限的批量删除先载入全部命中行</td><td><code>EfCoreDataProtectionRepository.DeleteDirectAsync</code></td><td>命中范围大时内存和数据库一起涨</td></tr>
+          <tr><td>SignalR 连接时向每个群、每个好友发上线通知</td><td><code>MessagesHub.OnConnectedAsync</code></td><td>好友和群多时，每次重连都是一轮扇出</td></tr>
+          <tr><td>Elsa 脚本路径同步等待设置、权限、本地化</td><td><code>ConfigureJavaScriptEngine</code></td><td>占用请求线程</td></tr>
+          <tr><td>内部网关同步等待 Ocelot</td><td><code>InternalApiGatewayModule</code></td><td>卡住启动线程</td></tr>
+          <tr><td>全实体审计放大写入</td><td>实体历史选择器</td><td>业务写一次，审计再写差异</td></tr>
+          <tr><td>镜像以 root 运行，分层安装 wget，种子每次启动都跑</td><td>各服务 Dockerfile、<code>DataSeeder</code></td><td>镜像变大，启动时多副本同时打数据库</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section id="sources">
+      <h2>公开做法如何对应</h2>
+      <ul>
+        <li><a href="https://github.com/OWASP/API-Security/blob/master/editions/2023/en/0xa2-broken-authentication.md">OWASP API Security 2023 的认证失效</a>：服务之间不能免认证，令牌不能弱或可预测。对应静态文件、群目录、受众校验和默认客户端口令。</li>
+        <li><a href="https://github.com/OWASP/API-Security/blob/master/editions/2023/en/0xa8-security-misconfiguration.md">OWASP API Security 2023 的错误配置</a>：默认口令、过宽 CORS、缺少 TLS、异常细节、组件过旧。对应 Compose、工作流宿主和任务镜像。</li>
+        <li><a href="https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html">OWASP 密钥管理</a>：密钥不入库，泄露后轮换。删除当前文件不够，历史提交里仍然有。</li>
+        <li><a href="https://www.rfc-editor.org/info/rfc9700/">RFC 9700</a> 与 <a href="https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/">OAuth 2.1</a>：浏览器使用授权码加 PKCE。隐式模式和资源所有者密码模式不再使用。令牌不放进 URL。</li>
+        <li><a href="https://abp.io/docs/latest/deployment/configuring-production">ABP 生产配置</a> 与 <a href="https://abp.io/docs/latest/framework/infrastructure/string-encryption">字符串加密</a>：加密口令放到用户机密或环境变量，不要留在受版本控制的 <code>appsettings.json</code>。</li>
+        <li><a href="https://documentation.openiddict.com/configuration/encryption-and-signing-credentials">OpenIddict 证书说明</a>：生产使用与 HTTPS 分开的签名证书和加密证书，放在机器证书库或密钥库。</li>
+        <li><a href="https://csrc.nist.gov/pubs/sp/800/204/final">NIST SP 800-204</a>：统一身份、短命令牌、网关执行共同策略。服务网格和双向 TLS 是后续架构。</li>
+        <li><a href="https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html">OWASP SSRF 防护</a>：能固定目标就用允许名单。Webhook 要访问客户公网时，只允许 HTTPS，并在连接前拒绝本机、内网和链路本地地址。</li>
+        <li><a href="https://learn.microsoft.com/en-us/ef/core/performance/efficient-querying">EF Core 高效查询</a>：避免逐行往返，只读场景不做变更跟踪。</li>
+        <li><a href="https://learn.microsoft.com/en-us/dotnet/core/whats-new/dotnet-8/containers">.NET 容器非 root</a>：镜像以非 root 运行。健康检查继续用现有 <code>/healthz</code>，由编排器探测。</li>
+      </ul>
+    </section>
+
+    <section id="fixes">
+      <h2>对策</h2>
+      <h3>1. 密钥和部署口令</h3>
+      <p>先确认生产有没有用仓库里的证书和加密材料。</p>
+      <ul>
+        <li>在仓库外生成签名证书和加密证书。口令只放环境变量或密钥库。发布时挂载，并从项目的复制到输出目录中去掉。</li>
+        <li>字符串加密的口令、初始向量和盐改为环境变量，所有宿主和迁移器使用同一套。空库直接换。已有密文先迁移再切换。</li>
+        <li>MySQL 使用独立账号，取消 root 对任意主机。Redis、RabbitMQ 使用独立强口令。Elasticsearch 不把 9200 和 5601 映射到宿主机。连接串启用 TLS。</li>
+        <li>Compose 去掉强制的 Development。正式环境使用 Production。</li>
+      </ul>
+      <h3>2. 身份绑定</h3>
+      <ul>
+        <li>静态文件下载改为登录，或只允许名单内的公开桶。路径拒绝上级目录和绝对路径。租户只用当前登录租户。</li>
+        <li>聊天和 SignalR 的发送、撤回、已读都把发送者改成当前用户。发群消息前检查当前用户是成员。私聊按当前用户查好友关系。</li>
+        <li>去掉群目录上的匿名标记。</li>
+        <li>创建后台任务时只接受已登记、且允许客户端看见的作业类型。<code>ServiceInvocationJob</code> 只允许预先列出的服务和方法。</li>
+        <li>注册跳转改用与登录页相同的安全跳转。</li>
+        <li>扫码确认者必须是扫码用户。换令牌使用扫码时记下的租户。</li>
+      </ul>
+      <h3>3. 令牌和客户端</h3>
+      <ul>
+        <li>浏览器客户端只保留授权码加 PKCE。去掉密码模式、隐式模式和客户端模式。内部机密客户端的口令从配置读取。</li>
+        <li>改完代码后更新数据库里已经存在的 OpenIddict 应用。</li>
+        <li>认证 Cookie 改为数小时，并使用滑动过期。</li>
+        <li>恢复受众校验。通配签发者只保留明确的租户域名模板。</li>
+        <li>生产环境恢复 HTTPS 要求，网关打开元数据的 HTTPS 要求。</li>
+        <li>任务镜像去掉 OpenSSL 安全级别 0。数据库支持当前 TLS 就直接连接。必须访问旧库时，把该客户端单独隔离。</li>
+      </ul>
+      <h3>4. 公开接口</h3>
+      <p>先用调用方名单回归，再收口。</p>
+      <ul>
+        <li>设置查询恢复登录。SMTP 口令继续放在管理权限后面。</li>
+        <li>公共下载可保持公开。上传改为登录或限时链接。文件名去掉路径，并按内容判断类型。</li>
+        <li>安装包下载改为权限或短时链接。先确认更新程序是否依赖现在的匿名地址。</li>
+        <li>工作流跨域改为明确来源。流程 HTTP 端点外层要求登录。</li>
+        <li>Webhook 和 HTTP 作业只访问公网 HTTPS，拒绝本机、内网和链路本地地址。</li>
+        <li>短信验证码按手机号计失败次数，超限锁定。</li>
+        <li>开放接口默认设置签名生存期。先验签，再记录 nonce。</li>
+        <li>Swagger 只在 Development 打开。</li>
+      </ul>
+      <h3>5. 前端令牌</h3>
+      <ul>
+        <li>Vue 管理端把令牌从 localStorage 改为会话存储，或只放内存。</li>
+        <li>对象预览和 iframe 不再把访问令牌放进 URL。预览使用带请求头的取文件方式，或一次有效的短时地址。</li>
+      </ul>
+      <h3>6. 性能</h3>
+      <p>与安全改动分开发布。</p>
+      <ul>
+        <li>Elasticsearch 的堆按机器内存设置，开发环境使用小堆。</li>
+        <li>通知改为一次查出已有用户，再批量插入。</li>
+        <li>设置按提供程序批量读取。</li>
+        <li>会话列表按会话取最后一条，并给会话和消息号加索引。</li>
+        <li>分片合并改为流式写入。带数据权限的批量删除改为分批。</li>
+        <li>SignalR 上线状态按用户一个组，不再给每个好友各发一次。</li>
+        <li>实体审计改为点名实体，排除口令、令牌和密钥字段。</li>
+        <li>Elsa 脚本中的设置、权限和本地化在启动时缓存。内部网关改为异步等待。</li>
+        <li>镜像改为非 root。健康检查由编排器访问 <code>/healthz</code>。种子改为显式命令。本地化、通知和 Webhook 的启动同步加分布式锁。</li>
+        <li>用一次接近真实流量的压测记录 p95，作为以后的基线。</li>
+      </ul>
+      <h3>7. 依赖</h3>
+      <p>单独发布。运行时换到仍在支持期内的 .NET 和对应 ABP。Elasticsearch 离开 7.16.3。Elsa 2 评估并到仓库里已经引用的 Elsa 3。MySQL、Nginx、Redis 钉住补丁版本。</p>
+      <h3>8. 服务网格</h3>
+      <p>应用身份和中间件都不对宿主机裸端口开放之后，再评估服务网格和双向 TLS。在那之前，网关统一鉴权加上出口防火墙即可。</p>
+    </section>
+
+    <section id="steps">
+      <h2>落地顺序</h2>
+      <ol>
+        <li>只盘点。确认生产是否使用仓库里的证书和加密材料。列出匿名接口的真实调用方。确认 Compose 端口是否暴露到本机以外。</li>
+        <li>轮换密钥和中间件口令，正式环境退出 Development。安排重新登录。</li>
+        <li>绑定静态文件、聊天、SignalR、任务类型、注册跳转和扫码确认。</li>
+        <li>修改认证客户端授权方式，并更新已经落库的应用。恢复受众校验和 HTTPS 要求。</li>
+        <li>收紧公开接口、出站地址和前端令牌存放位置。用第 1 步的调用方名单做回归。</li>
+        <li>改查询、启动路径和镜像。记下 p95 基线。</li>
+        <li>单独升级运行时、框架和中间件版本。</li>
+        <li>可选：评估服务网格。</li>
+      </ol>
+    </section>
+
+    <section id="done">
+      <h2>完成标准</h2>
+      <ul>
+        <li>仓库和镜像里没有证书口令、加密材料和数据库口令。</li>
+        <li>未登录不能下载私有对象，不能列群，不能以别人的身份发消息。</li>
+        <li>浏览器客户端只有授权码加 PKCE。</li>
+        <li>Webhook 和后台 HTTP 作业访问不到本机和内网。</li>
+        <li>会话列表和通知写入不再按条查库。</li>
+        <li>容器不以 root 运行，正式环境不是 Development。</li>
+      </ul>
+    </section>
+
+    <section id="refs">
+      <h2>参考</h2>
+      <ul>
+        <li><a href="https://github.com/OWASP/API-Security/blob/master/editions/2023/en/0xa2-broken-authentication.md">OWASP API Security Top 10 2023，API2 Broken Authentication</a></li>
+        <li><a href="https://github.com/OWASP/API-Security/blob/master/editions/2023/en/0xa8-security-misconfiguration.md">OWASP API Security Top 10 2023，API8 Security Misconfiguration</a></li>
+        <li><a href="https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html">OWASP Secrets Management Cheat Sheet</a></li>
+        <li><a href="https://cheatsheetseries.owasp.org/cheatsheets/Server_Side_Request_Forgery_Prevention_Cheat_Sheet.html">OWASP Server-Side Request Forgery Prevention Cheat Sheet</a></li>
+        <li><a href="https://www.rfc-editor.org/info/rfc9700/">RFC 9700，OAuth 2.0 Security Best Current Practice</a></li>
+        <li><a href="https://datatracker.ietf.org/doc/draft-ietf-oauth-v2-1/">OAuth 2.1 Authorization Framework</a></li>
+        <li><a href="https://csrc.nist.gov/pubs/sp/800/204/final">NIST SP 800-204</a></li>
+        <li><a href="https://abp.io/docs/latest/deployment/configuring-production">ABP，Configuring for Production</a></li>
+        <li><a href="https://abp.io/docs/latest/framework/infrastructure/string-encryption">ABP，String Encryption</a></li>
+        <li><a href="https://documentation.openiddict.com/configuration/encryption-and-signing-credentials">OpenIddict，Encryption and signing credentials</a></li>
+        <li><a href="https://learn.microsoft.com/en-us/ef/core/performance/efficient-querying">Microsoft，EF Core Efficient Querying</a></li>
+        <li><a href="https://learn.microsoft.com/en-us/dotnet/core/whats-new/dotnet-8/containers">Microsoft，.NET 8 containers</a></li>
+      </ul>
+      <footer>同内容的 Markdown 文件为仓库根目录的 <code>01-安全及性能问题对策.md</code>。</footer>
+    </section>
+  </main>
+</body>
+</html>
